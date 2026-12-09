@@ -2,6 +2,7 @@ import { eq } from 'drizzle-orm'
 import { redirect } from 'next/navigation'
 import { linkOAuthProvider, unlinkOAuthProvider, updateOwnProfile } from '@/actions/account/accountActions'
 import { providers } from '@/auth.config'
+import { DeleteAccountSection } from '@/components/delete-account-section'
 import { Page, PageHeader } from '@/components/page'
 import { PasswordRow } from '@/components/password-row'
 import { PasswordSavedToast } from '@/components/password-saved-toast'
@@ -83,6 +84,7 @@ export default async function AccountPage() {
             {configuredOAuth.length === 0 && <p className="text-sm text-muted-foreground">No additional sign-in methods are configured.</p>}
           </div>
         </section>
+        <DeleteAccountSection username={user.username ?? ''} hasPassword={Boolean(user.passwordHash)} />
       </section>
     </Page>
   )

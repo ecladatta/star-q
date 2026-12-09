@@ -1,14 +1,18 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import type { DeletionImpact } from '@/lib/user-deletion'
 
+import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { getAuthenticatedUserForOnboarding } from '@/lib/auth-utils'
 import { hashPassword } from '@/lib/password-auth'
-import { changeOwnPassword } from './accountActions'
+import { changeOwnPassword, deleteOwnAccount } from './accountActions'
 
-const { redirectMock, signInMock, signOutMock, transactionMock } = vi.hoisted(() => ({
+const { redirectMock, signInMock, signOutMock, transactionMock, deleteUserInTransactionMock, verifyPasswordMock, listSoleOwnedSharedTeamsMock } = vi.hoisted(() => ({
   redirectMock: vi.fn(),
   signInMock: vi.fn(),
   signOutMock: vi.fn(),
   transactionMock: vi.fn(),
+  deleteUserInTransactionMock: vi.fn(),
+  verifyPasswordMock: vi.fn(),
+  listSoleOwnedSharedTeamsMock: vi.fn(),
 }))
 
 vi.mock('@/db/drizzle', () => ({ db: { transaction: transactionMock } }))
@@ -22,7 +26,17 @@ vi.mock('@/lib/app-settings', () => ({
 }))
 vi.mock('@/lib/auth-utils', () => ({
   ForbiddenError: class ForbiddenError extends Error {},
+  NotFoundError: class NotFoundError extends Error {},
   getAuthenticatedUserForOnboarding: vi.fn(),
+}))
+vi.mock('@/lib/password-auth', async importOriginal => ({
+  ...(await importOriginal<typeof import('@/lib/password-auth')>()),
+  verifyPassword: verifyPasswordMock,
+}))
+vi.mock('@/lib/user-deletion', () => ({
+  calculateUserDeletionImpact: vi.fn(),
+  deleteUserInTransaction: deleteUserInTransactionMock,
+  listSoleOwnedSharedTeams: listSoleOwnedSharedTeamsMock,
 }))
 
 type SessionUser = Awaited<ReturnType<typeof getAuthenticatedUserForOnboarding>>
@@ -33,6 +47,7 @@ const NEW_PASSWORD = 'brand-new-pass'
 describe('changeOwnPassword', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    verifyPasswordMock.mockImplementation(async (password: string) => password === CURRENT_PASSWORD)
     signInMock.mockResolvedValue(undefined)
     transactionMock.mockImplementation(async (fn: (trx: unknown) => Promise<void>) => fn(makeTrx()))
   })
@@ -91,6 +106,82 @@ describe('changeOwnPassword', () => {
   })
 })
 
+const EXPECTED_IMPACT: DeletionImpact = { personalCorpora: 1, soleOwnedTeams: 2, teamCorpora: 3 }
+
+describe('deleteOwnAccount', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    verifyPasswordMock.mockResolvedValue(false)
+    deleteUserInTransactionMock.mockResolvedValue(undefined)
+    listSoleOwnedSharedTeamsMock.mockResolvedValue([])
+    transactionMock.mockImplementation(async (fn: (trx: unknown) => Promise<void>) => fn(makeTrx()))
+  })
+
+  it('rejects a wrong current password before any transaction', async () => {
+    mockDeletionUser('stored-hash')
+
+    await expect(deleteOwnAccount({ confirmation: 'not-the-password', expectedImpact: EXPECTED_IMPACT }))
+      .rejects
+      .toThrow('Current password is incorrect.')
+    expect(verifyPasswordMock).toHaveBeenCalledWith('not-the-password', 'stored-hash')
+    expect(transactionMock).not.toHaveBeenCalled()
+    expect(deleteUserInTransactionMock).not.toHaveBeenCalled()
+    expect(signOutMock).not.toHaveBeenCalled()
+    expect(redirectMock).not.toHaveBeenCalled()
+  })
+
+  it('rejects a non-matching username on an OAuth-only account', async () => {
+    mockDeletionUser(null)
+
+    await expect(deleteOwnAccount({ confirmation: 'not-my-username', expectedImpact: EXPECTED_IMPACT }))
+      .rejects
+      .toThrow('Type your username to confirm account deletion.')
+    expect(verifyPasswordMock).not.toHaveBeenCalled()
+    expect(transactionMock).not.toHaveBeenCalled()
+    expect(deleteUserInTransactionMock).not.toHaveBeenCalled()
+    expect(signOutMock).not.toHaveBeenCalled()
+    expect(redirectMock).not.toHaveBeenCalled()
+  })
+
+  it('refuses deletion while the user is the sole owner of a shared team', async () => {
+    mockDeletionUser(null)
+    listSoleOwnedSharedTeamsMock.mockResolvedValue([{ name: 'Solo Team', slug: 'solo-team' }])
+
+    await expect(deleteOwnAccount({ confirmation: 'user-1', expectedImpact: EXPECTED_IMPACT }))
+      .rejects
+      .toThrow('You are the sole owner of Solo Team. Transfer ownership or delete it before deleting your account.')
+    expect(deleteUserInTransactionMock).not.toHaveBeenCalled()
+    expect(signOutMock).not.toHaveBeenCalled()
+    expect(redirectMock).not.toHaveBeenCalled()
+  })
+
+  it('delegates a confirmed deletion to deleteUserInTransaction with the audit action', async () => {
+    mockDeletionUser(null)
+
+    await deleteOwnAccount({ confirmation: 'user-1', expectedImpact: EXPECTED_IMPACT })
+
+    expect(listSoleOwnedSharedTeamsMock).toHaveBeenCalledOnce()
+    expect(listSoleOwnedSharedTeamsMock.mock.calls[0][1]).toBe('user-1')
+    expect(deleteUserInTransactionMock).toHaveBeenCalledOnce()
+    expect(deleteUserInTransactionMock.mock.calls[0][1]).toEqual({
+      userId: 'user-1',
+      expectedImpact: EXPECTED_IMPACT,
+      audit: { actorUserId: null, action: 'user.deleted' },
+    })
+    expect(redirectMock).toHaveBeenCalledWith('/sign-in')
+  })
+
+  it('signs out and redirects to the sign-in page after deleting', async () => {
+    mockDeletionUser(null)
+
+    await deleteOwnAccount({ confirmation: 'user-1', expectedImpact: EXPECTED_IMPACT })
+
+    expect(signOutMock).toHaveBeenCalledWith({ redirect: false })
+    expect(redirectMock).toHaveBeenCalledWith('/sign-in')
+    expect(signOutMock.mock.invocationCallOrder[0]).toBeLessThan(redirectMock.mock.invocationCallOrder[0])
+  })
+})
+
 async function mockUser(mustChangePassword: boolean) {
   const passwordHash = await hashPassword(CURRENT_PASSWORD)
   vi.mocked(getAuthenticatedUserForOnboarding).mockResolvedValue({
@@ -98,6 +189,14 @@ async function mockUser(mustChangePassword: boolean) {
     username: 'user-1',
     passwordHash,
     mustChangePassword,
+  } as SessionUser)
+}
+
+function mockDeletionUser(passwordHash: string | null) {
+  vi.mocked(getAuthenticatedUserForOnboarding).mockResolvedValue({
+    id: 'user-1',
+    username: 'user-1',
+    passwordHash,
   } as SessionUser)
 }
 

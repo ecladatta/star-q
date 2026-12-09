@@ -32,7 +32,7 @@ export async function assertNotFinalActiveAdmin(trx: DbTransaction, userId: stri
   }
 }
 
-export async function calculateUserDeletionImpact(executor: DbExecutor, userId: string): Promise<{ impact: DeletionImpact, soleOwnedTeamIds: string[] }> {
+async function computeDeletionImpact(executor: DbExecutor, userId: string): Promise<{ impact: DeletionImpact, soleOwnedTeamIds: string[] }> {
   const [personal] = await executor.select({ count: count() })
     .from(corpus)
     .innerJoin(team, eq(team.id, corpus.ownerTeamId))
@@ -48,6 +48,21 @@ export async function calculateUserDeletionImpact(executor: DbExecutor, userId: 
   }
 }
 
+export async function calculateUserDeletionImpact(executor: DbExecutor, userId: string): Promise<DeletionImpact> {
+  return (await computeDeletionImpact(executor, userId)).impact
+}
+
+export type SoleOwnedSharedTeam = { name: string, slug: string }
+
+export async function listSoleOwnedSharedTeams(executor: DbExecutor, userId: string): Promise<SoleOwnedSharedTeam[]> {
+  const soleOwnedTeamIds = await getSoleOwnedTeamIds(executor, userId, 'shared')
+  if (!soleOwnedTeamIds.length) {
+    return []
+  }
+  const rows = await executor.select({ name: team.name, slug: team.slug }).from(team).where(inArray(team.id, soleOwnedTeamIds)).orderBy(team.name)
+  return rows
+}
+
 export async function deleteUserInTransaction(trx: DbTransaction, input: { userId: string, expectedImpact: DeletionImpact, audit: UserDeletionAudit }): Promise<void> {
   await lockAdminInvariant(trx)
   const ownerTeams = await trx.select({ teamId: teamMembership.teamId }).from(teamMembership).where(and(eq(teamMembership.userId, input.userId), eq(teamMembership.role, 'owner')))
@@ -60,16 +75,7 @@ export async function deleteUserInTransaction(trx: DbTransaction, input: { userI
     throw new NotFoundError('User not found.')
   }
   await assertNotFinalActiveAdmin(trx, input.userId)
-  const personalTeamRows = await trx.select({ teamId: team.id }).from(team).where(and(inArray(team.id, ownerTeamIds), eq(team.kind, 'personal')))
-  const personalTeamIds = personalTeamRows.map(row => row.teamId)
-  if (personalTeamIds.length) {
-    await trx.select({ id: corpus.id }).from(corpus).where(inArray(corpus.ownerTeamId, personalTeamIds)).orderBy(corpus.id).for('update')
-  }
-  const currentOwnerTeams = await trx.select({ teamId: teamMembership.teamId }).from(teamMembership).where(and(eq(teamMembership.userId, input.userId), eq(teamMembership.role, 'owner')))
-  if (currentOwnerTeams.some(current => !ownerTeamIds.includes(current.teamId))) {
-    throw new ForbiddenError('Team ownership changed while deleting this user. Review the impact and try again.')
-  }
-  const { impact, soleOwnedTeamIds } = await calculateUserDeletionImpact(trx, input.userId)
+  const { impact, soleOwnedTeamIds } = await computeDeletionImpact(trx, input.userId)
   if (impact.personalCorpora !== input.expectedImpact.personalCorpora
     || impact.soleOwnedTeams !== input.expectedImpact.soleOwnedTeams
     || impact.teamCorpora !== input.expectedImpact.teamCorpora) {
@@ -78,6 +84,6 @@ export async function deleteUserInTransaction(trx: DbTransaction, input: { userI
   if (soleOwnedTeamIds.length) {
     await trx.delete(team).where(inArray(team.id, soleOwnedTeamIds))
   }
-  await trx.insert(auditLog).values({ actorUserId: input.audit.actorUserId, action: input.audit.action, targetType: 'user', targetId: input.userId, metadata: impact })
   await trx.delete(users).where(eq(users.id, input.userId))
+  await trx.insert(auditLog).values({ actorUserId: input.audit.actorUserId, action: input.audit.action, targetType: 'user', targetId: input.userId, metadata: impact })
 }

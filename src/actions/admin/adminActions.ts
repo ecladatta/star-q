@@ -171,7 +171,7 @@ export async function getUserDeletionImpact(userId: string): Promise<DeletionImp
   if (!target) {
     throw new NotFoundError('User not found.')
   }
-  return (await calculateUserDeletionImpact(db, userId)).impact
+  return calculateUserDeletionImpact(db, userId)
 }
 
 export async function deleteAdminManagedUser(userId: string, expectedImpact: DeletionImpact) {

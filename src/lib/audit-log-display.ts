@@ -65,6 +65,7 @@ const AUDIT_ACTION_SENTENCES: Record<string, (event: AuditEventInput) => string>
   'auth.password_changed': () => 'Changed password',
   'auth.onboarding_completed': () => 'Completed onboarding',
   'user.profile_updated': () => 'Updated profile',
+  'user.deleted': () => 'Deleted their account',
   'team.created': event => `Created ${targetRef(event, 'team')}`,
   'team.personal_created': () => 'Created the personal team',
   'team.invitation_sent': (event) => {

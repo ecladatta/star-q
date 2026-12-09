@@ -1,5 +1,6 @@
 'use server'
 
+import type { DeletionImpact, SoleOwnedSharedTeam } from '@/lib/user-deletion'
 import { and, eq, sql } from 'drizzle-orm'
 import { revalidatePath } from 'next/cache'
 import { redirect } from 'next/navigation'
@@ -12,6 +13,7 @@ import { getRequiredString } from '@/lib/form-data'
 import { validateDisplayName, validateOAuthProvider, validatePassword, validateUsername, withUsernameTakenError } from '@/lib/identity'
 import { hashPassword, verifyPassword } from '@/lib/password-auth'
 import { ensurePersonalTeam } from '@/lib/personal-team'
+import { calculateUserDeletionImpact, deleteUserInTransaction, listSoleOwnedSharedTeams } from '@/lib/user-deletion'
 
 async function insertLocalUser(input: { username: string, name: string, password: string, mustChangePassword?: boolean }) {
   if (!isLocalCredentialsEnabled()) {
@@ -224,6 +226,38 @@ export async function changeOwnPassword(formData: FormData): Promise<void> {
     return redirect('/')
   }
   return redirect('/account?password=saved')
+}
+
+export async function getOwnDeletionImpact(): Promise<{ impact: DeletionImpact, blockedTeams: SoleOwnedSharedTeam[] }> {
+  const currentUser = await getAuthenticatedUserForOnboarding()
+  const [impact, blockedTeams] = await Promise.all([
+    calculateUserDeletionImpact(db, currentUser.id),
+    listSoleOwnedSharedTeams(db, currentUser.id),
+  ])
+  return { impact, blockedTeams }
+}
+
+export async function deleteOwnAccount(input: { confirmation: string, expectedImpact: DeletionImpact }): Promise<void> {
+  const currentUser = await getAuthenticatedUserForOnboarding()
+  if (currentUser.passwordHash) {
+    if (!await verifyPassword(input.confirmation, currentUser.passwordHash)) {
+      throw new ForbiddenError('Current password is incorrect.')
+    }
+  } else if (input.confirmation !== currentUser.username) {
+    throw new ForbiddenError('Type your username to confirm account deletion.')
+  }
+  await db.transaction(async (trx) => {
+    const blockedTeams = await listSoleOwnedSharedTeams(trx, currentUser.id)
+    if (blockedTeams.length) {
+      const names = blockedTeams.map(team => team.name).join(', ')
+      throw new ForbiddenError(`You are the sole owner of ${names}. Transfer ownership or delete ${blockedTeams.length === 1 ? 'it' : 'them'} before deleting your account.`)
+    }
+    await deleteUserInTransaction(trx, { userId: currentUser.id, expectedImpact: input.expectedImpact, audit: { actorUserId: null, action: 'user.deleted' } })
+  })
+  revalidatePath('/')
+  revalidatePath('/teams')
+  await signOut({ redirect: false })
+  redirect('/sign-in')
 }
 
 export async function linkOAuthProvider(provider: 'github' | 'wikimedia'): Promise<void> {
