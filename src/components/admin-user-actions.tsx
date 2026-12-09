@@ -1,7 +1,7 @@
 'use client'
 
-import type { DeletionImpact } from '@/actions/admin/adminActions'
 import type { UserRole } from '@/db/schema'
+import type { DeletionImpact } from '@/lib/user-deletion'
 import { KeyRoundIcon, MoreVerticalIcon, ShieldBanIcon, Trash2Icon, UserPenIcon } from 'lucide-react'
 import { useRouter } from 'next/navigation'
 import { useState } from 'react'
@@ -14,7 +14,7 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSepara
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
-import { formatDeletionImpact } from '@/lib/admin'
+import { formatDeletionImpact } from '@/lib/deletion-impact-format'
 
 type AdminUserActionsProps = {
   user: {

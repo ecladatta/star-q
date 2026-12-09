@@ -1,4 +1,4 @@
-import type { DeletionImpact } from '@/actions/admin/adminActions'
+import type { DeletionImpact } from '@/lib/user-deletion'
 
 export function formatDeletionImpact(impact: DeletionImpact): string {
   const personal = impact.personalCorpora === 1 ? 'personal corpus' : 'personal corpora'
